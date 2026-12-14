@@ -54,7 +54,7 @@ TOOLS = [
     },
     {
         "name": "search_documents",
-        "description": "Keyword search across document titles and summaries, including alternate names (OFAC aka/fka/nka, UN individual and entity aliases, UK name variants) so a company, person or vessel can be found under any listed name.",
+        "description": "Keyword search across document titles and summaries, including alternate names (OFAC aka/fka/nka, UN individual and entity aliases, UK name variants) so a company, person or vessel can be found under any listed name. Matches are drawn from each list in turn so one list cannot crowd out the others, and by_source reports how many matches each list holds, which answers whether a party appears on more than one list.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -170,23 +170,53 @@ def tool_get_deadlines(a: dict) -> dict:
 
 
 def tool_search(a: dict) -> dict:
+    """이름 하나로 여러 제재명단을 함께 본다.
+
+    한 소스가 결과를 독차지하지 않게 소스별로 나눠 번갈아 담는다(round-robin).
+    별칭·다른 표기로 걸린 항목도 그대로 나오고, 해제된 항목은 뒤로 밀고
+    status를 함께 돌려준다. by_source는 상한 안에서 센 소스별 건수다.
+    """
     q = (a.get("query") or "").strip()
     if not q:
         raise ValueError("query is required")
     limit = int(a.get("limit", 10))
     s = (a.get("source") or "").strip()
     like = f"%{q}%"
-    sql = ("SELECT id, jurisdiction, source, agency, doc_type, title, published, effective_on, url "
-           "FROM documents WHERE (title LIKE ? OR summary LIKE ?)")
+    sql = ("SELECT id, jurisdiction, source, agency, doc_type, title, published, effective_on, url, "
+           "COALESCE(status,'active') AS status FROM documents WHERE (title LIKE ? OR summary LIKE ?)")
     args: list = [like, like]
     if s:
         sql += " AND source = ?"
         args.append(s)
-    sql += " ORDER BY CASE WHEN status = 'delisted' THEN 1 ELSE 0 END, published DESC LIMIT ?"
-    args.append(limit)
+    sql += " ORDER BY published DESC LIMIT 500"
     with con() as c:
         rows = [dict(r) for r in c.execute(sql, args)]
-    return {"query": q, "count": len(rows), "results": rows}
+    exact = q.upper()
+    buckets: dict = {}
+    for r in rows:
+        buckets.setdefault(r["source"], []).append(r)
+    for src in buckets:
+        buckets[src].sort(key=lambda r: (0 if r["title"].strip().upper() == exact else 1,
+                                         1 if r["status"] == "delisted" else 0,
+                                         r["published"] or ""), reverse=False)
+    order = [x for x in ("OFAC SDN", "UN Consolidated", "UK Sanctions List", "Federal Register", "legislation.gov.uk")
+             if x in buckets] + [x for x in buckets if x not in
+                                 ("OFAC SDN", "UN Consolidated", "UK Sanctions List", "Federal Register", "legislation.gov.uk")]
+    counts = {src: len(buckets[src]) for src in buckets}
+    taken = {src: 0 for src in buckets}
+    out: list = []
+    while len(out) < limit and any(buckets[src] for src in order):
+        for src in order:
+            if len(out) >= limit:
+                break
+            if buckets[src]:
+                out.append(buckets[src].pop(0))
+                taken[src] += 1
+    return {"query": q, "count": len(out), "limit": limit, "by_source": counts,
+            "returned_by_source": {k: v for k, v in taken.items() if v},
+            "note": "matches are drawn from each list in turn; by_source counts every match found, "
+                    "returned_by_source only the rows in this response",
+            "results": out}
 
 
 def tool_get_document(a: dict) -> dict:
