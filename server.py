@@ -5,10 +5,13 @@ MCPize/Claude/Cursor에 그대로 올릴 수 있는 stdio JSON-RPC 서버.
 표준 라이브러리만 사용한다(stdlib only). 데이터는 collect.py가 만든 sqlite를 읽는다.
 
 툴
-  get_changes(since_days, jurisdiction?)    새 문서 + 필드 변경(revision) 목록
-  get_deadlines(days_ahead, jurisdiction?)  다가오는 시행일
-  search_documents(query, limit?)           제목·요약 검색
-  get_document(id)                          문서 상세 + 변경 이력
+  get_changes(since_days, jurisdiction?, source?)  새 문서 + 필드 변경(revision) 목록
+  get_deadlines(days_ahead, jurisdiction?)         다가오는 시행일
+  search_documents(query, limit?, source?)         제목·요약 검색
+  get_document(id)                                 문서 상세 + 변경 이력
+
+소스: Federal Register(BIS·FDA·CBP·CPSC·EPA·APHIS) / OFAC SDN 제재명단 /
+legislation.gov.uk. OFAC는 지정·해제·별칭 변경까지 revisions에 남는다.
 
 테스트: python3 test_server.py
 """
@@ -22,17 +25,19 @@ from datetime import date, datetime, timedelta, timezone
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 DB = os.path.join(BASE, "data", "regwatch.db")
-SERVER_INFO = {"name": "regwatch", "version": "0.1.0"}
+SERVER_INFO = {"name": "regwatch", "version": "0.2.0"}
+PER_SOURCE_LIMIT = 40   # 한 소스가 응답을 독차지하지 않게 소스별 상한을 둔다
 
 TOOLS = [
     {
         "name": "get_changes",
-        "description": "Documents first seen in the last N days, plus every field-level revision recorded in that window (effective date, summary, title). Source pages are overwritten, so this change history exists only here.",
+        "description": "Documents first seen in the last N days, plus every field-level revision recorded in that window (effective date, summary, title, and for OFAC sanctions: designation, delisting, program or alias change). Source pages are overwritten, so this change history exists only here. Results are capped per source so one feed cannot crowd out the others; by_source counts the full window.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "since_days": {"type": "integer", "default": 30, "minimum": 1, "maximum": 365},
                 "jurisdiction": {"type": "string", "description": "US or UK. Omit for both."},
+                "source": {"type": "string", "description": "Federal Register, OFAC SDN, or legislation.gov.uk. Omit for all."},
             },
         },
     },
@@ -49,12 +54,13 @@ TOOLS = [
     },
     {
         "name": "search_documents",
-        "description": "Keyword search across document titles and summaries.",
+        "description": "Keyword search across document titles and summaries, including OFAC alias names (aka/fka/nka) so a company or vessel can be found by any listed name.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "query": {"type": "string"},
                 "limit": {"type": "integer", "default": 10, "minimum": 1, "maximum": 50},
+                "source": {"type": "string", "description": "Federal Register, OFAC SDN, or legislation.gov.uk. Omit for all."},
             },
             "required": ["query"],
         },
@@ -79,27 +85,68 @@ def con() -> sqlite3.Connection:
     return c
 
 
+def _cap_per_source(rows: list, limit: int = PER_SOURCE_LIMIT) -> tuple[list, dict]:
+    """소스별 개수를 세고, 각 소스에서 앞 limit개만 남긴다."""
+    counts: dict = {}
+    for r in rows:
+        counts[r["source"]] = counts.get(r["source"], 0) + 1
+    kept: list = []
+    used: dict = {}
+    for r in rows:
+        src = r["source"]
+        if used.get(src, 0) >= limit:
+            continue
+        used[src] = used.get(src, 0) + 1
+        kept.append(r)
+    return kept, counts
+
+
 def tool_get_changes(a: dict) -> dict:
     days = int(a.get("since_days", 30))
     since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
     j = a.get("jurisdiction")
-    sql = "SELECT * FROM documents WHERE first_seen >= ?"
+    s = (a.get("source") or "").strip()
+    sql = "SELECT * FROM documents WHERE first_seen >= ? AND COALESCE(baseline,0)=0"
     args: list = [since]
     if j:
         sql += " AND jurisdiction = ?"
         args.append(j)
-    sql += " ORDER BY first_seen DESC, published DESC LIMIT 100"
+    if s:
+        sql += " AND source = ?"
+        args.append(s)
+    sql += " ORDER BY first_seen DESC, published DESC LIMIT 2000"
     with con() as c:
-        new = [dict(r) for r in c.execute(sql, args)]
-        rsql = ("SELECT r.doc_id, r.seen_at, r.changed_fields, d.title, d.jurisdiction, d.url "
+        new_all = [dict(r) for r in c.execute(sql, args)]
+        bsql = ("SELECT source, COUNT(*) FROM documents WHERE first_seen >= ? AND COALESCE(baseline,0)=1")
+        bargs: list = [since]
+        if j:
+            bsql += " AND jurisdiction = ?"
+            bargs.append(j)
+        if s:
+            bsql += " AND source = ?"
+            bargs.append(s)
+        bsql += " GROUP BY source"
+        baseline_counts = {r[0]: r[1] for r in c.execute(bsql, bargs)}
+        rsql = ("SELECT r.doc_id, r.seen_at, r.changed_fields, d.title, d.jurisdiction, d.source, d.url "
                 "FROM revisions r JOIN documents d ON d.id = r.doc_id WHERE r.seen_at >= ?")
         rargs: list = [since]
         if j:
             rsql += " AND d.jurisdiction = ?"
             rargs.append(j)
-        rsql += " ORDER BY r.seen_at DESC LIMIT 100"
-        changed = [dict(r) for r in c.execute(rsql, rargs)]
+        if s:
+            rsql += " AND d.source = ?"
+            rargs.append(s)
+        rsql += " ORDER BY r.seen_at DESC LIMIT 2000"
+        changed_all = [dict(r) for r in c.execute(rsql, rargs)]
+    new, new_counts = _cap_per_source(new_all)
+    changed, changed_counts = _cap_per_source(changed_all)
     return {"window_days": days, "new_count": len(new), "changed_count": len(changed),
+            "new_by_source": new_counts, "changed_by_source": changed_counts,
+            "per_source_limit": PER_SOURCE_LIMIT,
+            "baseline_by_source": baseline_counts,
+            "baseline_note": ("baseline entries were already on the source list before RegWatch started "
+                              "watching it; their original designation date was never observed, so they are "
+                              "excluded from new_documents"),
             "new_documents": new, "changed_documents": changed}
 
 
@@ -127,12 +174,18 @@ def tool_search(a: dict) -> dict:
     if not q:
         raise ValueError("query is required")
     limit = int(a.get("limit", 10))
+    s = (a.get("source") or "").strip()
     like = f"%{q}%"
+    sql = ("SELECT id, jurisdiction, source, agency, doc_type, title, published, effective_on, url "
+           "FROM documents WHERE (title LIKE ? OR summary LIKE ?)")
+    args: list = [like, like]
+    if s:
+        sql += " AND source = ?"
+        args.append(s)
+    sql += " ORDER BY CASE WHEN status = 'delisted' THEN 1 ELSE 0 END, published DESC LIMIT ?"
+    args.append(limit)
     with con() as c:
-        rows = [dict(r) for r in c.execute(
-            "SELECT id, jurisdiction, agency, doc_type, title, published, effective_on, url "
-            "FROM documents WHERE title LIKE ? OR summary LIKE ? ORDER BY published DESC LIMIT ?",
-            (like, like, limit))]
+        rows = [dict(r) for r in c.execute(sql, args)]
     return {"query": q, "count": len(rows), "results": rows}
 
 
@@ -168,7 +221,7 @@ def handle(msg: dict) -> dict | None:
             "protocolVersion": "2025-06-18",
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": SERVER_INFO,
-            "instructions": "수출입·소비재 규제 변경 이력. 원본이 덮어써지기 전에 여기서만 남는 diff를 조회한다.",
+            "instructions": "수출입·소비재 규제 및 제재 변경 이력. 원본이 덮어써지기 전에 여기서만 남는 diff를 조회한다.",
         }}
     if method == "notifications/initialized":
         return None

@@ -13,18 +13,24 @@ it say now".
 
 | Tool | Arguments | Returns |
 | --- | --- | --- |
-| `get_changes` | `since_days` (default 30), `jurisdiction` (`US` / `UK`) | documents first seen in the window, plus field-level revisions |
+| `get_changes` | `since_days` (default 30), `jurisdiction` (`US` / `UK`), `source` | documents first seen in the window, plus field-level revisions (capped per source, so one feed cannot crowd out the others) |
 | `get_deadlines` | `days_ahead` (default 180), `jurisdiction` | upcoming effective dates, sorted by date, with days remaining |
-| `search_documents` | `query`, `limit` (default 10) | title and summary matches |
+| `search_documents` | `query`, `limit` (default 10), `source` | title, summary and OFAC alias matches |
 | `get_document` | `id` | one document in full, with its revision history |
 
 ## Sources
 
-- **US** — Federal Register API (`federalregister.gov/api/v1`), documents from BIS
-  (export controls), FDA, CBP, CPSC, EPA and APHIS.
+- **US — Federal Register API** (`federalregister.gov/api/v1`): FDA, CBP, CPSC,
+  EPA and APHIS documents, with effective dates.
+- **US — OFAC SDN list** (`sanctionslistservice.ofac.treas.gov`, primary names
+  `sdn.csv` + alternate names `alt.csv`): every SDN designation with its program,
+  alternate names and remarks. Because the store is compared snapshot to snapshot,
+  a *delisting* and a *re-designation* each leave a revision — the list itself keeps
+  no such history. Baseline entries (already listed before RegWatch started watching,
+  2026-12-09) are flagged `baseline: 1` and kept out of `get_changes` new documents.
 - **UK** — `legislation.gov.uk` Atom feed.
 
-Both are official and key-free. `collect.py` refreshes the store; `server.py` serves
+All are official and key-free. `collect.py` refreshes the store; `server.py` serves
 it over MCP (stdio, JSON-RPC).
 
 ## Daily refresh

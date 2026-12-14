@@ -1,8 +1,9 @@
 version: 1
 name: regwatch
 description: |
-  Trade-regulation change log as an MCP server. Tracks US Federal Register documents
-  (BIS export controls, FDA, CBP, CPSC, EPA, APHIS) and UK legislation, and keeps the
+  Trade-regulation and sanctions change log as an MCP server. Tracks US Federal Register
+  documents (FDA, CBP, CPSC, EPA, APHIS), the full US OFAC SDN sanctions list
+  (designations, delistings, program and alias changes) and UK legislation, and keeps the
   field-level revisions that the source pages overwrite. The store refreshes daily.
 
 runtime: python
