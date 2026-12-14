@@ -1,0 +1,49 @@
+name: Daily collection
+
+# Refreshes data/regwatch.db from the official, key-free feeds once a day.
+# A commit here is what pushes the fresh store to the hosted MCP server.
+
+on:
+  schedule:
+    - cron: "30 0 * * *"   # 00:30 UTC every day (09:30 KST)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daily-collect
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Both sources are public APIs; no secrets are needed.
+      - name: Collect Federal Register + legislation.gov.uk
+        run: python3 collect.py
+
+      - name: Verify the store still serves the MCP tools
+        run: python3 test_server.py
+
+      - name: Report
+        run: python3 collect.py --report | head -20 >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Commit and push if the store changed
+        run: |
+          if git diff --quiet -- data/regwatch.db; then
+            echo "No change to the store."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/regwatch.db
+          git commit -m "Daily collection: $(date -u +%Y-%m-%d)"
+          git push
