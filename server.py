@@ -27,29 +27,29 @@ SERVER_INFO = {"name": "regwatch", "version": "0.1.0"}
 TOOLS = [
     {
         "name": "get_changes",
-        "description": "수출입·소비재 규제의 신규 문서와 필드 변경(시행일·요약 등)을 최근 N일 범위로 돌려준다. 원본은 덮어써지므로 이 이력은 여기서만 볼 수 있다.",
+        "description": "Documents first seen in the last N days, plus every field-level revision recorded in that window (effective date, summary, title). Source pages are overwritten, so this change history exists only here.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "since_days": {"type": "integer", "default": 30, "minimum": 1, "maximum": 365},
-                "jurisdiction": {"type": "string", "description": "US 또는 UK (생략 시 전체)"},
+                "jurisdiction": {"type": "string", "description": "US or UK. Omit for both."},
             },
         },
     },
     {
         "name": "get_deadlines",
-        "description": "앞으로 도래하는 규제 시행일(effective date)을 날짜순으로 돌려준다.",
+        "description": "Upcoming regulatory effective dates, ordered by date, with the days remaining for each.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "days_ahead": {"type": "integer", "default": 180, "minimum": 1, "maximum": 730},
-                "jurisdiction": {"type": "string"},
+                "jurisdiction": {"type": "string", "description": "US or UK. Omit for both."},
             },
         },
     },
     {
         "name": "search_documents",
-        "description": "제목·요약에서 키워드로 규제 문서를 찾는다.",
+        "description": "Keyword search across document titles and summaries.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -61,7 +61,7 @@ TOOLS = [
     },
     {
         "name": "get_document",
-        "description": "문서 하나의 상세와 변경 이력(revision)을 돌려준다.",
+        "description": "One document in full, with its revision history.",
         "inputSchema": {
             "type": "object",
             "properties": {"id": {"type": "string"}},
@@ -73,7 +73,7 @@ TOOLS = [
 
 def con() -> sqlite3.Connection:
     if not os.path.exists(DB):
-        raise RuntimeError("data/regwatch.db 가 없습니다. 먼저 collect.py를 실행하세요.")
+        raise RuntimeError("data/regwatch.db is missing. Run collect.py first.")
     c = sqlite3.connect(DB)
     c.row_factory = sqlite3.Row
     return c
