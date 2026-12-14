@@ -11,6 +11,8 @@ REQS = [
     {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "get_changes", "arguments": {"since_days": 30}}},
     {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "get_deadlines", "arguments": {"days_ahead": 120, "jurisdiction": "US"}}},
     {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "search_documents", "arguments": {"query": "importer", "limit": 3}}},
+    {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "search_documents", "arguments": {"query": "SBERBANK", "source": "UK Sanctions List", "limit": 3}}},
+    {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "search_documents", "arguments": {"query": "QAIDA", "source": "UN Consolidated", "limit": 3}}},
 ]
 
 
@@ -43,6 +45,15 @@ def main() -> int:
     sr = json.loads(by_id[5]["result"]["content"][0]["text"])
     print(f"search: count={sr['count']} top={sr['results'][0]['title'][:60] if sr['count'] else None}")
     ok &= sr["count"] > 0
+
+    for mid, src in ((6, "UK Sanctions List"), (7, "UN Consolidated")):
+        r = json.loads(by_id[mid]["result"]["content"][0]["text"])
+        print(f"search[{src}]: count={r['count']} top={r['results'][0]['title'][:50] if r['count'] else None}")
+        ok &= r["count"] > 0
+
+    print("baseline_by_source:", ch.get("baseline_by_source"))
+    ok &= ch.get("baseline_by_source", {}).get("UN Consolidated", 0) > 0
+    ok &= ch.get("baseline_by_source", {}).get("UK Sanctions List", 0) > 0
 
     print("RESULT:", "PASS" if ok else "FAIL")
     return 0 if ok else 1

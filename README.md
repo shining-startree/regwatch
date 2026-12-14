@@ -13,9 +13,9 @@ it say now".
 
 | Tool | Arguments | Returns |
 | --- | --- | --- |
-| `get_changes` | `since_days` (default 30), `jurisdiction` (`US` / `UK`), `source` | documents first seen in the window, plus field-level revisions (capped per source, so one feed cannot crowd out the others) |
+| `get_changes` | `since_days` (default 30), `jurisdiction` (`US` / `UK` / `UN`), `source` | documents first seen in the window, plus field-level revisions (capped per source, so one feed cannot crowd out the others) |
 | `get_deadlines` | `days_ahead` (default 180), `jurisdiction` | upcoming effective dates, sorted by date, with days remaining |
-| `search_documents` | `query`, `limit` (default 10), `source` | title, summary and OFAC alias matches |
+| `search_documents` | `query`, `limit` (default 10), `source` | title, summary and alternate-name matches (OFAC aka/fka/nka, UN aliases, UK name variants) |
 | `get_document` | `id` | one document in full, with its revision history |
 
 ## Sources
@@ -28,7 +28,18 @@ it say now".
   a *delisting* and a *re-designation* each leave a revision — the list itself keeps
   no such history. Baseline entries (already listed before RegWatch started watching,
   2026-12-09) are flagged `baseline: 1` and kept out of `get_changes` new documents.
-- **UK** — `legislation.gov.uk` Atom feed.
+- **UN — Security Council consolidated sanctions list**
+  (`scsanctions.un.org/resources/xml/en/consolidated.xml`): individuals, entities,
+  vessels and aircraft across every UN sanctions regime, with the UN reference
+  number and the date each was listed. Entries are compared snapshot to snapshot,
+  so a removal from the list leaves a `delisted` revision.
+- **UK — UK Sanctions List** (`sanctionslist.fcdo.gov.uk/docs/UK-Sanctions-List.csv`,
+  published by the FCDO): the statutory UK list that replaced the OFSI consolidated
+  list, including designation type, sanctions imposed, date designated and UK
+  statement of reasons. One designation is split across several name/address rows in
+  the CSV; RegWatch groups them by `Unique ID` and keeps name variants as aliases so
+  a search finds the entity under any spelling.
+- **UK — legislation** (`legislation.gov.uk` Atom feed).
 
 All are official and key-free. `collect.py` refreshes the store; `server.py` serves
 it over MCP (stdio, JSON-RPC).

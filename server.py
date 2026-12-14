@@ -11,8 +11,8 @@ MCPize/Claude/Cursor에 그대로 올릴 수 있는 stdio JSON-RPC 서버.
   get_document(id)                                 문서 상세 + 변경 이력
 
 소스: Federal Register(BIS·FDA·CBP·CPSC·EPA·APHIS) / OFAC SDN 제재명단 /
-legislation.gov.uk. OFAC는 지정·해제·별칭 변경까지 revisions에 남는다.
-
+UN 안보리 통합제재명단 / UK Sanctions List / legislation.gov.uk.
+제재명단은 지정·해제·재지정·별칭 변경까지 revisions에 남긴다.
 테스트: python3 test_server.py
 """
 from __future__ import annotations
@@ -25,19 +25,19 @@ from datetime import date, datetime, timedelta, timezone
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 DB = os.path.join(BASE, "data", "regwatch.db")
-SERVER_INFO = {"name": "regwatch", "version": "0.2.0"}
+SERVER_INFO = {"name": "regwatch", "version": "0.3.0"}
 PER_SOURCE_LIMIT = 40   # 한 소스가 응답을 독차지하지 않게 소스별 상한을 둔다
 
 TOOLS = [
     {
         "name": "get_changes",
-        "description": "Documents first seen in the last N days, plus every field-level revision recorded in that window (effective date, summary, title, and for OFAC sanctions: designation, delisting, program or alias change). Source pages are overwritten, so this change history exists only here. Results are capped per source so one feed cannot crowd out the others; by_source counts the full window.",
+        "description": "Documents first seen in the last N days, plus every field-level revision recorded in that window (effective date, summary, title, and for sanctions lists: designation, delisting, relisting, program or alias change across the US OFAC SDN, the UN Security Council consolidated list and the UK Sanctions List). Source files and pages are overwritten and carry no history, so this change timeline exists only here. Results are capped per source so one feed cannot crowd out the others; by_source counts the full window.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "since_days": {"type": "integer", "default": 30, "minimum": 1, "maximum": 365},
-                "jurisdiction": {"type": "string", "description": "US or UK. Omit for both."},
-                "source": {"type": "string", "description": "Federal Register, OFAC SDN, or legislation.gov.uk. Omit for all."},
+                "jurisdiction": {"type": "string", "description": "US, UK or UN. Omit for all."},
+                "source": {"type": "string", "description": "Federal Register, OFAC SDN, UN Consolidated, UK Sanctions List, or legislation.gov.uk. Omit for all."},
             },
         },
     },
@@ -54,13 +54,13 @@ TOOLS = [
     },
     {
         "name": "search_documents",
-        "description": "Keyword search across document titles and summaries, including OFAC alias names (aka/fka/nka) so a company or vessel can be found by any listed name.",
+        "description": "Keyword search across document titles and summaries, including alternate names (OFAC aka/fka/nka, UN individual and entity aliases, UK name variants) so a company, person or vessel can be found under any listed name.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "query": {"type": "string"},
                 "limit": {"type": "integer", "default": 10, "minimum": 1, "maximum": 50},
-                "source": {"type": "string", "description": "Federal Register, OFAC SDN, or legislation.gov.uk. Omit for all."},
+                "source": {"type": "string", "description": "Federal Register, OFAC SDN, UN Consolidated, UK Sanctions List, or legislation.gov.uk. Omit for all."},
             },
             "required": ["query"],
         },
@@ -221,7 +221,7 @@ def handle(msg: dict) -> dict | None:
             "protocolVersion": "2025-06-18",
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": SERVER_INFO,
-            "instructions": "수출입·소비재 규제 및 제재 변경 이력. 원본이 덮어써지기 전에 여기서만 남는 diff를 조회한다.",
+            "instructions": "수출입·소비재 규제 및 제재 변경 이력(미국 연방관보, OFAC SDN, UN 안보리 통합명단, 영국 UK Sanctions List, 영국 법령). 원본이 덮어써지기 전에 여기서만 남는 diff를 조회한다.",
         }}
     if method == "notifications/initialized":
         return None

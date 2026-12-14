@@ -3,6 +3,8 @@
 
 - US Federal Register 공식 API (무료·키 없음): BIS·FDA·CBP·CPSC·EPA·APHIS
 - US OFAC SDN 제재명단 CSV + 대체명단(alt.csv) (무료·키 없음)
+- UN 안보리 통합제재명단 XML (무료·키 없음)
+- UK Sanctions List CSV (FCDO 공식, 무료·키 없음)
 - UK legislation.gov.uk Atom 피드 (무료·키 없음)
 
 수집한 문서는 sqlite에 저장하고, 필드가 바뀌면 revisions에 남긴다.
@@ -58,6 +60,24 @@ OFAC_SOURCE = "OFAC SDN"
 OFAC_MIN_ROWS = 5000          # 이보다 적으면 잘린 응답으로 보고 해제(delist) 처리를 건너뛴다
 OFAC_MAX_ALIASES = 8
 PLACEHOLDERS = {"-0-", "-0", ""}
+
+# UN 안보리 통합제재명단: 공식 XML. 항목마다 LISTED_ON(실제 지정일)이 있어
+# 지정 시점을 원본이 지워도 우리 쪽에 남는다. 목록 페이지는 항목별 permalink를
+# 제공하지 않아 링크는 통합명단 페이지로 보내고, 원문 식별자는 summary에 적는다.
+UN_LIST = "https://scsanctions.un.org/resources/xml/en/consolidated.xml"
+UN_LIST_PAGE = "https://main.un.org/securitycouncil/en/content/un-sc-consolidated-list"
+UN_SOURCE = "UN Consolidated"
+UN_MIN_ROWS = 500             # 이보다 적으면 잘린 응답으로 보고 해제 처리를 건너뛴다
+UN_MAX_ALIASES = 8
+
+# 영국 UK Sanctions List: OFSI 통합명단을 대체한 법정 목록(FCDO 발행 CSV).
+# 법인·개인 1건이 이름/주소/별칭 행 여러 개로 쪼개져 나오므로 Unique ID로 묶는다.
+# 행마다 'Date Designated'가 있어 영국 지정일도 시계열로 남는다.
+UK_SANCTIONS_LIST = "https://sanctionslist.fcdo.gov.uk/docs/UK-Sanctions-List.csv"
+UK_SANCTIONS_SEARCH = "https://search-uk-sanctions-list.service.gov.uk/"
+UK_SANCTIONS_SOURCE = "UK Sanctions List"
+UK_MIN_ROWS = 3000            # 이보다 적으면 잘린 응답으로 보고 해제 처리를 건너뛴다
+UK_MAX_ALIASES = 8
 
 
 def now() -> str:
@@ -224,8 +244,8 @@ def ofac_aliases() -> dict:
     return out
 
 
-def upsert_ofac(con: sqlite3.Connection, rec: dict, baseline_date: str = "", baseline: bool = False) -> str:
-    """OFAC 전용 upsert — 해제(delisted)에서 다시 나타나면 'changed'로 되살린다.
+def upsert_listing(con: sqlite3.Connection, rec: dict, baseline_date: str = "", baseline: bool = False) -> str:
+    """제재명단(OFAC·UN·UK) 전용 upsert — 해제(delisted)에서 다시 나타나면 'changed'로 되살린다.
 
     최초 적재분의 first_seen은 우리가 본 시각이 아니라 목록 게시일로 두고,
     baseline=1로 표시한다. 그 전에 이미 목록에 있던 항목을 '오늘 새로 지정됨'으로
@@ -324,13 +344,182 @@ def collect_ofac(con: sqlite3.Connection) -> dict:
             "url": f"https://sanctionssearch.ofac.treas.gov/Details.aspx?id={ent}",
             "summary": re.sub(r"\s+", " ", " · ".join(bits))[:600],
         }
-        stats[upsert_ofac(con, rec, published, baseline)] += 1
+        stats[upsert_listing(con, rec, published, baseline)] += 1
         seen.add(rec["id"])
     if len(seen) >= OFAC_MIN_ROWS:
         stats["delisted"] = mark_delisted(con, seen)
     else:
         print(f"OFAC snapshot too small ({len(seen)} entries) — delist pass skipped", file=sys.stderr)
     stats["snapshot_date"] = published or "unknown"
+    stats["baseline_load"] = baseline
+    return stats
+
+
+def _un_text(node, tag: str) -> str:
+    el = node.find(tag)
+    return (el.text or "").strip() if el is not None and el.text else ""
+
+
+def collect_un(con: sqlite3.Connection) -> dict:
+    """UN 안보리 통합제재명단 — 개인·법인·선박·항공기.
+
+    같은 스냅숏 비교 방식으로 해제·재지정을 잡는다. baseline은 첫 적재분에만 붙여,
+    수천 건이 하루에 "새로 지정됨"으로 보이는 일을 막는다.
+    """
+    stats = {"new": 0, "changed": 0, "same": 0, "delisted": 0}
+    baseline = con.execute("SELECT COUNT(*) FROM documents WHERE source=?", (UN_SOURCE,)).fetchone()[0] == 0
+    body, _ = fetch_final(UN_LIST, accept="application/xml, text/xml, */*")
+    root = ET.fromstring(body)
+    generated = (root.get("dateGenerated") or "")[:10]
+    seen: set = set()
+    for block_tag, kind in (("INDIVIDUALS", "individual"), ("ENTITIES", "entity")):
+        block = root.find(block_tag)
+        if block is None:
+            continue
+        for node in block:
+            dataid = _un_text(node, "DATAID")
+            if not dataid:
+                continue
+            names = [_un_text(node, t) for t in ("FIRST_NAME", "SECOND_NAME", "THIRD_NAME", "FOURTH_NAME")]
+            name = " ".join(n for n in names if n)
+            if not name:
+                continue
+            ref = _un_text(node, "REFERENCE_NUMBER")
+            listed_on = _un_text(node, "LISTED_ON")
+            list_type = _un_text(node, "UN_LIST_TYPE") or "UN"
+            designation = _un_text(node, "DESIGNATION")
+            comments = _un_text(node, "COMMENTS1") or _un_text(node, "COMMENTS2")
+            nats = [(v.text or "").strip() for v in node.findall("NATIONALITY/VALUE") if (v.text or "").strip()]
+            alias = set()
+            for alias_tag in ("INDIVIDUAL_ALIAS", "ENTITY_ALIAS"):
+                for a in node.findall(alias_tag):
+                    an = _un_text(a, "ALIAS_NAME")
+                    if an and an.upper() != name.upper():
+                        alias.add(an)
+            bits = []
+            if ref:
+                bits.append("UN ref " + ref)
+            if designation:
+                bits.append(designation)
+            if nats:
+                bits.append("Nationality: " + ", ".join(nats[:4]))
+            if alias:
+                bits.append("AKA: " + ", ".join(sorted(alias)[:UN_MAX_ALIASES]))
+            if comments:
+                bits.append(comments)
+            rec = {
+                "id": "un-sc-" + dataid,
+                "source": UN_SOURCE,
+                "jurisdiction": "UN",
+                "doc_type": f"sanctions-{kind}",
+                "title": re.sub(r"\s+", " ", name),
+                "agency": list_type[:60],
+                "published": listed_on,
+                "effective_on": "",
+                "url": UN_LIST_PAGE,
+                "summary": re.sub(r"\s+", " ", " · ".join(bits))[:600],
+            }
+            stats[upsert_listing(con, rec, listed_on, baseline)] += 1
+            seen.add(rec["id"])
+    if len(seen) >= UN_MIN_ROWS:
+        stats["delisted"] = mark_delisted(con, seen, UN_SOURCE)
+    else:
+        print(f"UN snapshot too small ({len(seen)} entries) — delist pass skipped", file=sys.stderr)
+    stats["snapshot_date"] = generated or "unknown"
+    stats["baseline_load"] = baseline
+    return stats
+
+
+def _uk_iso(value: str) -> str:
+    value = (value or "").strip()
+    for fmt in ("%d/%m/%Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(value, fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+    return ""
+
+
+def collect_uk_sanctions(con: sqlite3.Connection) -> dict:
+    """UK Sanctions List — 법정 제재 목록(FCDO 공식 CSV).
+
+    같은 대상이 이름·주소·별칭 행으로 여러 줄에 나오므로 Unique ID로 묶고,
+    'Primary Name' 행의 필드(제재 종류·지정일·사유)만 쓴다. 별칭은 요약에 넣어
+    다른 표기로도 검색되게 한다.
+    """
+    stats = {"new": 0, "changed": 0, "same": 0, "delisted": 0}
+    baseline = con.execute("SELECT COUNT(*) FROM documents WHERE source=?", (UK_SANCTIONS_SOURCE,)).fetchone()[0] == 0
+    body, _ = fetch_final(UK_SANCTIONS_LIST, accept="text/csv, */*")
+    rows = csv.reader(io.StringIO(body.decode("utf-8-sig", errors="replace")))
+    header = None
+    for row in rows:
+        if row and row[0].strip().lower() == "last updated":
+            header = [c.strip() for c in row]
+            break
+    if header is None:
+        raise RuntimeError("UK Sanctions List: header row not found")
+    pos = {name: i for i, name in enumerate(header)}
+
+    def cell(row, key: str) -> str:
+        i = pos.get(key)
+        if i is None or i >= len(row):
+            return ""
+        return (row[i] or "").strip()
+
+    grouped: dict = {}
+    for row in rows:
+        uid = cell(row, "Unique ID")
+        if not uid:
+            continue
+        full = " ".join(cell(row, f"Name {n}") for n in range(1, 7) if cell(row, f"Name {n}"))
+        entry = grouped.get(uid)
+        if entry is None:
+            entry = grouped[uid] = {"name": "", "aliases": set(), "regime": "", "dtype": "",
+                                    "sanctions": "", "reasons": "", "date": ""}
+        if "primary" in cell(row, "Name type").lower():
+            if not entry["name"] and full:
+                entry["name"] = full
+            entry["regime"] = entry["regime"] or cell(row, "Regime Name")
+            entry["dtype"] = entry["dtype"] or cell(row, "Designation Type")
+            entry["sanctions"] = entry["sanctions"] or cell(row, "Sanctions Imposed")
+            entry["reasons"] = entry["reasons"] or cell(row, "Other Information") or cell(row, "UK Statement of Reasons")
+            entry["date"] = entry["date"] or cell(row, "Date Designated")
+        elif full and full.upper() != entry["name"].upper():
+            entry["aliases"].add(full)
+
+    seen: set = set()
+    for uid, entry in grouped.items():
+        name = re.sub(r"\s+", " ", entry["name"])
+        if not name:
+            continue
+        designated = _uk_iso(entry["date"])
+        dtype = (entry["dtype"] or "designation").lower()
+        bits = []
+        if entry["sanctions"]:
+            bits.append("Sanctions: " + entry["sanctions"])
+        if entry["aliases"]:
+            bits.append("AKA: " + ", ".join(sorted(entry["aliases"])[:UK_MAX_ALIASES]))
+        if entry["reasons"]:
+            bits.append(entry["reasons"])
+        rec = {
+            "id": "uk-sl-" + uid,
+            "source": UK_SANCTIONS_SOURCE,
+            "jurisdiction": "UK",
+            "doc_type": f"sanctions-{dtype}",
+            "title": name,
+            "agency": (entry["regime"] or "UK")[:90],
+            "published": designated,
+            "effective_on": "",
+            "url": UK_SANCTIONS_SEARCH,
+            "summary": re.sub(r"\s+", " ", " · ".join(bits))[:600],
+        }
+        stats[upsert_listing(con, rec, designated, baseline)] += 1
+        seen.add(rec["id"])
+    if len(seen) >= UK_MIN_ROWS:
+        stats["delisted"] = mark_delisted(con, seen, UK_SANCTIONS_SOURCE)
+    else:
+        print(f"UK Sanctions List snapshot too small ({len(seen)} entries) — delist pass skipped", file=sys.stderr)
+    stats["snapshot_date"] = ""
     stats["baseline_load"] = baseline
     return stats
 
@@ -356,6 +545,8 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--report", action="store_true")
     ap.add_argument("--no-ofac", action="store_true", help="OFAC 수집을 건너뛴다")
+    ap.add_argument("--no-un", action="store_true", help="UN 통합제재명단 수집을 건너뛴다")
+    ap.add_argument("--no-uk-sanctions", action="store_true", help="UK Sanctions List 수집을 건너뛴다")
     args = ap.parse_args()
     con = connect()
     if not args.report:
@@ -372,6 +563,22 @@ def main() -> int:
             except Exception as e:  # noqa: BLE001
                 con.commit()
                 print(f"OFAC: failed ({e})", file=sys.stderr)
+        if not args.no_un:
+            try:
+                un = collect_un(con)
+                con.commit()
+                print("UN:", un)
+            except Exception as e:  # noqa: BLE001
+                con.commit()
+                print(f"UN: failed ({e})", file=sys.stderr)
+        if not args.no_uk_sanctions:
+            try:
+                uks = collect_uk_sanctions(con)
+                con.commit()
+                print("UK sanctions:", uks)
+            except Exception as e:  # noqa: BLE001
+                con.commit()
+                print(f"UK sanctions: failed ({e})", file=sys.stderr)
     report(con)
     con.close()
     return 0
