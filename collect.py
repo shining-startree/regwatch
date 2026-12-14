@@ -31,6 +31,7 @@ UA = "RegWatch/0.1 (+https://starlightweblab.com; regulatory change log prototyp
 
 # 수출입·소비재 규제와 직결되는 미국 기관만 고른다.
 US_AGENCIES = [
+    ("industry-and-security-bureau", "BIS"),
     ("food-and-drug-administration", "FDA"),
     ("u-s-customs-and-border-protection", "CBP"),
     ("consumer-product-safety-commission", "CPSC"),

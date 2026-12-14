@@ -20,12 +20,19 @@ it say now".
 
 ## Sources
 
-- **US** — Federal Register API (`federalregister.gov/api/v1`), documents from FDA,
-  CBP, CPSC, EPA and APHIS.
+- **US** — Federal Register API (`federalregister.gov/api/v1`), documents from BIS
+  (export controls), FDA, CBP, CPSC, EPA and APHIS.
 - **UK** — `legislation.gov.uk` Atom feed.
 
 Both are official and key-free. `collect.py` refreshes the store; `server.py` serves
 it over MCP (stdio, JSON-RPC).
+
+## Daily refresh
+
+`.github/workflows/daily-collect.yml` runs `collect.py` every day at 00:30 UTC (09:30
+KST) and commits `data/regwatch.db` only when the collection changed something. It can
+also be started by hand from the Actions tab (`workflow_dispatch`). No repository
+secrets are involved — the feeds need no key.
 
 ## Run locally
 
