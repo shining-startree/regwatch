@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""collect.py + server.py 동작 검증. 실제 MCP 클라이언트처럼 stdio로 대화한다."""
+import json
+import subprocess
+import sys
+
+REQS = [
+    {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}},
+    {"jsonrpc": "2.0", "method": "notifications/initialized"},
+    {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+    {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "get_changes", "arguments": {"since_days": 30}}},
+    {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "get_deadlines", "arguments": {"days_ahead": 120, "jurisdiction": "US"}}},
+    {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "search_documents", "arguments": {"query": "importer", "limit": 3}}},
+]
+
+
+def main() -> int:
+    inp = "\n".join(json.dumps(r) for r in REQS) + "\n"
+    p = subprocess.run([sys.executable, "server.py"], input=inp, capture_output=True, text=True, timeout=120)
+    if p.returncode != 0:
+        print("server failed:", p.stderr[-2000:])
+        return 1
+    out = [json.loads(l) for l in p.stdout.splitlines() if l.strip()]
+    ok = True
+    by_id = {o.get("id"): o for o in out}
+
+    init = by_id.get(1, {}).get("result", {})
+    print("initialize:", init.get("serverInfo"), "| protocol", init.get("protocolVersion"))
+
+    tools = by_id.get(2, {}).get("result", {}).get("tools", [])
+    print("tools/list:", [t["name"] for t in tools])
+    ok &= [t["name"] for t in tools] == ["get_changes", "get_deadlines", "search_documents", "get_document"]
+
+    ch = json.loads(by_id[3]["result"]["content"][0]["text"])
+    print(f"get_changes: new={ch['new_count']} changed={ch['changed_count']}")
+    ok &= ch["new_count"] > 0
+
+    dl = json.loads(by_id[4]["result"]["content"][0]["text"])
+    print(f"get_deadlines: count={dl['count']} first={dl['deadlines'][0]['effective_on'] if dl['count'] else None} "
+          f"({dl['deadlines'][0]['days_left'] if dl['count'] else '-'}d)")
+    ok &= dl["count"] > 0
+
+    sr = json.loads(by_id[5]["result"]["content"][0]["text"])
+    print(f"search: count={sr['count']} top={sr['results'][0]['title'][:60] if sr['count'] else None}")
+    ok &= sr["count"] > 0
+
+    print("RESULT:", "PASS" if ok else "FAIL")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

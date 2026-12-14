@@ -1,0 +1,20 @@
+version: 1
+name: regwatch
+description: |
+  Trade-regulation change log as an MCP server. Tracks US Federal Register documents
+  (FDA, CBP, CPSC, EPA, APHIS) and UK legislation, and keeps the field-level revisions
+  that the source pages overwrite.
+
+runtime: python
+entry: server.py
+
+build:
+  install: pip install -r requirements.txt
+
+startCommand:
+  type: stdio
+  command: python3
+  args: ["server.py"]
+
+bridge:
+  mode: stdio
