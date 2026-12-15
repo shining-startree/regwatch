@@ -25,12 +25,19 @@ from datetime import date, datetime, timedelta, timezone
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 DB = os.path.join(BASE, "data", "regwatch.db")
-SERVER_INFO = {"name": "regwatch", "version": "0.3.0"}
+SERVER_INFO = {"name": "regwatch", "version": "0.3.2"}
 PER_SOURCE_LIMIT = 40   # 한 소스가 응답을 독차지하지 않게 소스별 상한을 둔다
+# 우리가 말할 줄 아는 MCP 프로토콜 버전. 모르는 버전을 받으면 가장 최신으로 답한다(MCP 스펙).
+SUPPORTED_PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
+LATEST_PROTOCOL = SUPPORTED_PROTOCOLS[0]
+# 네 도구 모두 읽기 전용이다 — 에이전트가 승인 없이 불러도 되는 도구임을 annotations로 알린다.
+READ_ONLY = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
 
 TOOLS = [
     {
         "name": "get_changes",
+        "title": "Regulatory and sanctions changes in a window",
+        "annotations": READ_ONLY,
         "description": "Documents first seen in the last N days, plus every field-level revision recorded in that window (effective date, summary, title, and for sanctions lists: designation, delisting, relisting, program or alias change across the US OFAC SDN, the UN Security Council consolidated list and the UK Sanctions List). Source files and pages are overwritten and carry no history, so this change timeline exists only here. Results are capped per source so one feed cannot crowd out the others; by_source counts the full window.",
         "inputSchema": {
             "type": "object",
@@ -43,6 +50,8 @@ TOOLS = [
     },
     {
         "name": "get_deadlines",
+        "title": "Upcoming regulatory effective dates",
+        "annotations": READ_ONLY,
         "description": "Upcoming regulatory effective dates, ordered by date, with the days remaining for each.",
         "inputSchema": {
             "type": "object",
@@ -54,6 +63,8 @@ TOOLS = [
     },
     {
         "name": "search_documents",
+        "title": "Search every sanctions and regulation list",
+        "annotations": READ_ONLY,
         "description": "Keyword search across document titles and summaries, including alternate names (OFAC aka/fka/nka, UN individual and entity aliases, UK name variants) so a company, person or vessel can be found under any listed name. Matches are drawn from each list in turn so one list cannot crowd out the others, and by_source reports how many matches each list holds, which answers whether a party appears on more than one list.",
         "inputSchema": {
             "type": "object",
@@ -67,6 +78,8 @@ TOOLS = [
     },
     {
         "name": "get_document",
+        "title": "One document with its change history",
+        "annotations": READ_ONLY,
         "description": "One document in full, with its revision history.",
         "inputSchema": {
             "type": "object",
@@ -244,11 +257,22 @@ HANDLERS = {
 
 
 def handle(msg: dict) -> dict | None:
+    if not isinstance(msg, dict):
+        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request: a message must be a JSON object"}}
     method = msg.get("method")
     mid = msg.get("id")
+    if msg.get("jsonrpc") != "2.0":
+        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32600, "message": "Invalid Request: jsonrpc must be \"2.0\""}}
+    if not isinstance(method, str) or not method:
+        # id가 있는데 method가 없으면 응답이 필요한 잘못된 요청, 없으면 응답하지 않는다.
+        if mid is None:
+            return None
+        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32600, "message": "Invalid Request: method is required"}}
     if method == "initialize":
+        asked = ((msg.get("params") or {}).get("protocolVersion") or "")
+        proto = asked if asked in SUPPORTED_PROTOCOLS else LATEST_PROTOCOL
         return {"jsonrpc": "2.0", "id": mid, "result": {
-            "protocolVersion": "2025-06-18",
+            "protocolVersion": proto,
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": SERVER_INFO,
             "instructions": "수출입·소비재 규제 및 제재 변경 이력(미국 연방관보, OFAC SDN, UN 안보리 통합명단, 영국 UK Sanctions List, 영국 법령). 원본이 덮어써지기 전에 여기서만 남는 diff를 조회한다.",
@@ -263,7 +287,7 @@ def handle(msg: dict) -> dict | None:
         args = p.get("arguments") or {}
         fn = HANDLERS.get(name)
         if fn is None:
-            return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"unknown tool {name}"}}
+            return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"Invalid params: unknown tool {name}"}}
         try:
             payload = fn(args)
             return {"jsonrpc": "2.0", "id": mid, "result": {
@@ -285,7 +309,11 @@ def main() -> int:
             continue
         try:
             msg = json.loads(line)
-        except json.JSONDecodeError:
+        except json.JSONDecodeError as e:
+            # 깨진 JSON도 침묵하지 않고 JSON-RPC 파싱 오류로 답한다(id를 알 수 없으므로 null).
+            resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"Parse error: {e.msg}"}}
+            sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
+            sys.stdout.flush()
             continue
         resp = handle(msg)
         if resp is not None:
