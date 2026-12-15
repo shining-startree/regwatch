@@ -25,7 +25,7 @@ from datetime import date, datetime, timedelta, timezone
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 DB = os.path.join(BASE, "data", "regwatch.db")
-SERVER_INFO = {"name": "regwatch", "version": "0.3.2"}
+SERVER_INFO = {"name": "regwatch", "version": "0.3.3"}
 PER_SOURCE_LIMIT = 40   # 한 소스가 응답을 독차지하지 않게 소스별 상한을 둔다
 # 우리가 말할 줄 아는 MCP 프로토콜 버전. 모르는 버전을 받으면 가장 최신으로 답한다(MCP 스펙).
 SUPPORTED_PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
@@ -268,6 +268,9 @@ def handle(msg: dict) -> dict | None:
         if mid is None:
             return None
         return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32600, "message": "Invalid Request: method is required"}}
+    # JSON-RPC notification(id 없음)에는 어떤 경우에도 응답하지 않는다.
+    # notifications/cancelled·notifications/progress처럼 우리가 모르는 알림에 -32601을 보내면
+    # 클라이언트 세션이 깨져 이어지는 ping까지 실패한다(MCPize 감사에서 확인).
     if method == "initialize":
         asked = ((msg.get("params") or {}).get("protocolVersion") or "")
         proto = asked if asked in SUPPORTED_PROTOCOLS else LATEST_PROTOCOL
@@ -299,6 +302,9 @@ def handle(msg: dict) -> dict | None:
                 "content": [{"type": "text", "text": f"error: {e}"}], "isError": True}}
     if method == "ping":
         return {"jsonrpc": "2.0", "id": mid, "result": {}}
+    if mid is None:
+        # JSON-RPC notification — 응답하지 않는다.
+        return None
     return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"unknown method {method}"}}
 
 
