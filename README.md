@@ -70,8 +70,15 @@ Two endpoints serve the same store and the same five tools:
 | `https://mcp.starlightweblab.com` | Streamable HTTP (MCP 2025-11-25) | free tier without a key; paid keys as `Authorization: Bearer <Polar license key>` |
 | `https://regwatch.mcpize.run` | MCPize gateway | MCPize API key ([marketplace listing](https://mcpize.com)) |
 
-`GET /healthz` reports the document count, the last collection time and the
-sources held, so uptime monitoring needs no MCP client.
+`GET /healthz` reports the document count, the last collection time, the sources
+held and which store file is being served, so uptime monitoring needs no MCP
+client.
+
+The hosted service has no persistent disk, so on start it copies the committed
+store and then checks the repository for a newer `data/regwatch.db` (a small
+commit lookup, then a raw download when it changed) every six hours: the daily
+collection reaches customers without a redeploy, and the committed file is the
+fallback when GitHub cannot be reached.
 
 ### Access
 

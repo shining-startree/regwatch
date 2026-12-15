@@ -39,6 +39,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import sqlite3
 import sys
 import threading
@@ -121,6 +122,95 @@ def db_path() -> str:
     return core.DB
 
 
+# ------------------------------------------------------------- store freshness
+#
+# Render gives a free service no persistent disk, and the daily collection workflow
+# commits data/regwatch.db to the repository. So the image ships yesterday's store and
+# a small side thread pulls today's store from the repository over raw HTTPS: the
+# served data stays fresh without a redeploy, and the committed file remains the
+# fallback if GitHub cannot be reached.
+
+REPO_SLUG = os.environ.get("REPO_SLUG", "shining-startree/regwatch")
+DB_IN_REPO = "data/regwatch.db"
+DB_LOCAL = os.environ.get("REGWATCH_DB_PATH", "/tmp/regwatch.db")
+SYNC_ENABLED = os.environ.get("REGWATCH_DB_SYNC", "1") not in ("0", "false", "")
+SYNC_INTERVAL = int(os.environ.get("REGWATCH_SYNC_SECONDS", str(6 * 3600)))
+_shipped_db = os.path.join(BASE, "data", "regwatch.db")
+
+
+def _latest_commit_sha() -> str | None:
+    url = f"https://api.github.com/repos/{REPO_SLUG}/commits?path={DB_IN_REPO}&per_page=1"
+    req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json",
+                                               "User-Agent": "regwatch-mcp/0.4.0"})
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        data = json.loads(resp.read(200_000).decode("utf-8"))
+    if isinstance(data, list) and data and isinstance(data[0], dict):
+        return data[0].get("sha")
+    return None
+
+
+def _download_db(target: str) -> None:
+    url = f"https://raw.githubusercontent.com/{REPO_SLUG}/main/{DB_IN_REPO}"
+    req = urllib.request.Request(url, headers={"User-Agent": "regwatch-mcp/0.4.0"})
+    tmp = f"{target}.download"
+    with urllib.request.urlopen(req, timeout=120) as resp:  # 17 MB
+        with open(tmp, "wb") as fh:
+            shutil.copyfileobj(resp, fh, 1 << 16)
+    # sqlite 파일인지 확인한 뒤에만 바꿔치기한다(중간에 끊긴 파일을 서빙하지 않도록).
+    with sqlite3.connect(f"file:{tmp}?mode=ro", uri=True) as c:
+        c.execute("SELECT COUNT(*) FROM documents").fetchone()
+    os.replace(tmp, target)
+
+
+def sync_store(force: bool = False) -> dict:
+    if not SYNC_ENABLED:
+        return {"db": core.DB, "sync": "disabled"}
+    sha_file = f"{DB_LOCAL}.sha"
+    stored = ""
+    try:
+        with open(sha_file, encoding="utf-8") as fh:
+            stored = fh.read().strip()
+    except OSError:
+        stored = ""
+    try:
+        sha = _latest_commit_sha()
+        if sha and (force or sha != stored or not os.path.exists(DB_LOCAL)):
+            _download_db(DB_LOCAL)
+            with open(sha_file, "w", encoding="utf-8") as fh:
+                fh.write(sha)
+            core.DB = DB_LOCAL
+            return {"db": DB_LOCAL, "sync": "updated", "sha": sha[:12]}
+        if os.path.exists(DB_LOCAL):
+            core.DB = DB_LOCAL
+        return {"db": core.DB, "sync": "current", "sha": (sha or "")[:12]}
+    except Exception as exc:  # noqa: BLE001  GitHub가 막혀도 커밋된 스토어로 계속 서빙한다
+        if os.path.exists(DB_LOCAL):
+            core.DB = DB_LOCAL
+        return {"db": core.DB, "sync": "unavailable", "error": str(exc)[:120]}
+
+
+def _sync_loop() -> None:
+    while True:
+        time.sleep(SYNC_INTERVAL)
+        try:
+            sync_store()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def start_sync() -> None:
+    if not SYNC_ENABLED:
+        print("store sync disabled", flush=True)
+        return
+    if not os.path.exists(DB_LOCAL):
+        try:
+            shutil.copyfile(_shipped_db, DB_LOCAL)
+        except OSError as exc:
+            print(f"could not seed {DB_LOCAL}: {exc}", flush=True)
+    print("store sync:", sync_store(), flush=True)
+    threading.Thread(target=_sync_loop, daemon=True, name="store-sync").start()
+
+
 def coverage_summary() -> dict:
     """healthz용 요약 — DB가 없어도 프로세스가 살아 있음을 알린다."""
     try:
@@ -128,7 +218,8 @@ def coverage_summary() -> dict:
             total = c.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
             last = c.execute("SELECT MAX(last_seen) FROM documents").fetchone()[0] or ""
             per_source = dict(c.execute("SELECT source, COUNT(*) FROM documents GROUP BY source"))
-        return {"ok": True, "documents": total, "last_collection": last, "sources": per_source}
+        return {"ok": True, "documents": total, "last_collection": last, "sources": per_source,
+                "store": os.path.basename(core.DB)}
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": str(exc)}
 
@@ -576,6 +667,7 @@ class ThreadedServer(ThreadingHTTPServer):
 
 
 def main() -> int:
+    start_sync()
     print(f"regwatch mcp listening on {HOST}:{PORT} (db={db_path()})", flush=True)
     ThreadedServer((HOST, PORT), McpHandler).serve_forever()
     return 0
