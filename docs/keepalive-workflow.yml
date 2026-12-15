@@ -1,0 +1,76 @@
+name: Keep RegWatch awake
+
+# $0 keep-alive for the Render free web service behind https://mcp.starlightweblab.com
+#
+# Render Free puts a service to sleep after 15 minutes without traffic, and the first
+# request afterwards can take up to a minute while Render shows its loading page. A
+# marketplace visitor or an auditor opening the endpoint cold is the worst case we
+# want to avoid, so this workflow pings /healthz every five minutes — ordinary inbound
+# traffic, well inside the 750 instance-hours the free plan includes.
+#
+# Why GitHub Actions: the schedule runs on GitHub's side (no computer has to stay on,
+# no uptime service, no extra account). Public repositories get unlimited Actions
+# minutes on the Free plan; ~8,600 runs a month would not fit a private repository.
+#
+# Nothing is checked out and nothing is written: one curl per run.
+
+on:
+  schedule:
+    # Every 5 minutes, the shortest interval GitHub accepts. A run can start a few
+    # minutes late; the next ping still lands inside Render's 15-minute window.
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: keepalive-regwatch
+  cancel-in-progress: false
+
+jobs:
+  ping:
+    name: Ping mcp.starlightweblab.com/healthz
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+
+    steps:
+      - name: Wake the service or confirm it is awake
+        run: |
+          set -u
+          url="https://mcp.starlightweblab.com/healthz"
+
+          for attempt in 1 2 3; do
+            code=$(curl -sS -o "$RUNNER_TEMP/body.json" -w '%{http_code}' \
+                    --max-time 90 -H 'User-Agent: regwatch-keepalive/1.0' \
+                    "$url" 2>"$RUNNER_TEMP/curl.err" || true)
+            body=$(cat "$RUNNER_TEMP/body.json" 2>/dev/null || true)
+            echo "attempt ${attempt}: HTTP ${code:-no-response} ${body}"
+
+            if [ "${code:-}" = "200" ] && printf '%s' "$body" | grep -Eq '"ok"[[:space:]]*:[[:space:]]*true'; then
+              {
+                echo "### RegWatch keep-alive: awake"
+                echo
+                echo "- \`${url}\` answered **200** with \`\"ok\":true\` at $(date -u '+%Y-%m-%d %H:%M:%SZ') (UTC)"
+                echo "- attempt ${attempt}, body \`${body}\`"
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+
+            if [ -s "$RUNNER_TEMP/curl.err" ]; then
+              echo "  curl: $(tail -n 3 "$RUNNER_TEMP/curl.err")"
+            fi
+            [ "$attempt" -lt 3 ] && sleep 15
+          done
+
+          {
+            echo "### RegWatch keep-alive: no healthy answer"
+            echo
+            echo "- \`${url}\` did not answer **200** with \`\"ok\":true\` in 3 attempts"
+            echo "- last HTTP code: \`${code:-no-response}\`, body \`${body:-empty}\`"
+            echo "- Render dashboard: https://dashboard.render.com/web/srv-dcgpr9bl550s73fs5l00"
+            echo "- One red run is usually a cold start that ran past 90s; a run of red runs means"
+            echo "  the service is down, suspended, or out of instance hours."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "::error::${url} did not return 200 with ok=true in 3 attempts (last HTTP ${code:-no-response})"
+          exit 1

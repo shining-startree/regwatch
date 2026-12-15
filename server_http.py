@@ -325,6 +325,11 @@ class McpHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        # Keep-alive를 쓰는 클라이언트가 오류 응답 뒤에서도 안전하게 이어가도록,
+        # 오류 응답은 연결을 닫아 미처 읽지 않은 바디가 다음 요청으로 해석되지 않게 한다.
+        if status >= 400:
+            self.close_connection = True
+            self.send_header("Connection", "close")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -368,6 +373,14 @@ class McpHandler(BaseHTTPRequestHandler):
 
     # ---------------------------------------------------------------------- HTTP
     def do_POST(self):  # noqa: N802
+        # 본문은 어떤 경로로 끝나든 먼저 읽어 둔다. 검사에서 일찍 400/403을 돌려줄 때
+        # 바디를 소켓에 남기면 keep-alive 연결에서 그 바디가 다음 요청으로 파싱되어
+        # 엉뚱한 501이 나온다(실제 감사에서 확인).
+        raw, too_large = b"", False
+        try:
+            raw = self._read_body()
+        except ValueError:
+            too_large = True
         if self.path.split("?")[0] not in ("/", "/mcp", "/messages", "/sse"):
             self._send(404, jsonrpc_error(-32601, f"No MCP endpoint at {self.path}"))
             return
@@ -375,9 +388,7 @@ class McpHandler(BaseHTTPRequestHandler):
             return
         if not self._check_version():
             return
-        try:
-            raw = self._read_body()
-        except ValueError:
+        if too_large:
             self._send(413, jsonrpc_error(-32600, "Request body larger than 1 MB"))
             return
         if not raw.strip():

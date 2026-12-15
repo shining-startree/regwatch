@@ -108,5 +108,6 @@ These are the audited parts of the hosted surface (`mcpize.com/check`):
 
 `render.yaml` is a Render blueprint for the same service: free plan, no disk,
 store read from the repository, `healthCheckPath: /healthz`.
-`.github/workflows/keepalive.yml` pings `/healthz` every five minutes so the
-free instance never sleeps (`$0`, no uptime service and no extra account).
+
+The free instance sleeps after 15 minutes without traffic, so `/healthz` is pinged
+every five minutes ([how, and the three $0 options](docs/keepalive-2026-12-16.md)).

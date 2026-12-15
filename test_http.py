@@ -213,6 +213,25 @@ def main() -> int:
         status, payload, _ = call(url, method="DELETE", headers={"Mcp-Session-Id": sid or ""})
         check("204 on DELETE", status == 204, str(status))
 
+        print("keep-alive after an early error")
+        import http.client
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        conn.request("POST", "/", body='{"jsonrpc":"2.0","id":30,"method":"ping"}',
+                     headers={"Content-Type": "application/json",
+                              "MCP-Protocol-Version": "1999-01-01"})
+        first = conn.getresponse()
+        first.read()
+        try:
+            conn.request("POST", "/", body='{"jsonrpc":"2.0","id":31,"method":',
+                         headers={"Content-Type": "application/json"})
+            second = conn.getresponse()
+            second_status = second.status
+            second.read()
+        except Exception as exc:  # noqa: BLE001  연결이 닫혔으면 그것도 정상
+            second_status = f"closed ({type(exc).__name__})"
+        check("no 501 after an early 400 on the same connection", second_status in (400, "closed (RemoteDisconnected)", "closed (BrokenPipeError)", "closed (ConnectionResetError)"), str(second_status))
+        conn.close()
+
         print("concurrency")
         import threading
         results: list[int] = []
