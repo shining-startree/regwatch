@@ -68,6 +68,7 @@ FREE_MAX_SINCE_DAYS = int(os.environ.get("FREE_MAX_SINCE_DAYS", "90"))
 FREE_MAX_LIMIT = int(os.environ.get("FREE_MAX_LIMIT", "20"))
 FREE_MAX_DAYS_AHEAD = int(os.environ.get("FREE_MAX_DAYS_AHEAD", "365"))
 LICENSE_TTL = int(os.environ.get("LICENSE_TTL_SECONDS", "600"))
+PAID_MONTHLY_CALLS = int(os.environ.get("PAID_MONTHLY_CALLS", "1000"))
 BODY_LIMIT = 1_048_576
 
 SUPPORTED_PROTOCOLS = core.SUPPORTED_PROTOCOLS
@@ -115,6 +116,38 @@ _license_cache: dict[str, tuple[float, dict | None]] = {}
 _license_lock = threading.Lock()
 
 _last_sync: dict = {}
+
+# 유료 티어 월 호출 수. Polar 라이선스는 결제 상태를 검증하지만 호출 수는 세지 않으므로
+# (검증 API는 usage를 증가시키지 않는다) 프로세스가 직접 센다. 한도는 상품이 약속한 1,000회다.
+# 재배포/재시작하면 0으로 돌아가므로, 오래 가는 한도 집행은 Polar meter로 옮겨야 한다.
+_paid_usage: dict[str, dict] = {}
+_paid_lock = threading.Lock()
+
+
+def _month_key() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m")
+
+
+def paid_usage_left(fingerprint: str) -> int:
+    month = _month_key()
+    with _paid_lock:
+        entry = _paid_usage.get(fingerprint)
+        if not entry or entry.get("month") != month:
+            _paid_usage[fingerprint] = {"month": month, "count": 0}
+            return PAID_MONTHLY_CALLS
+        return max(0, PAID_MONTHLY_CALLS - int(entry["count"]))
+
+
+def take_paid_call(fingerprint: str) -> bool:
+    month = _month_key()
+    with _paid_lock:
+        entry = _paid_usage.get(fingerprint)
+        if not entry or entry.get("month") != month:
+            entry = _paid_usage[fingerprint] = {"month": month, "count": 0}
+        if entry["count"] >= PAID_MONTHLY_CALLS:
+            return False
+        entry["count"] += 1
+        return True
 
 
 # --------------------------------------------------------------------------- data
@@ -629,6 +662,7 @@ class McpHandler(BaseHTTPRequestHandler):
                 ), {"WWW-Authenticate": f'Bearer realm="regwatch", resource_metadata="{SERVICE_URL}/.well-known/oauth-protected-resource"'}
             if info:
                 tier = "paid"
+                fingerprint = hashlib.sha256(token.encode("utf-8")).hexdigest()
                 tier_note["license"] = {"status": info.get("status"), "expires_at": info.get("expires_at")}
         else:
             client_ip = self.headers.get("X-Forwarded-For", self.client_address[0]).split(",")[0].strip()
@@ -643,6 +677,19 @@ class McpHandler(BaseHTTPRequestHandler):
         notes: list[str] = []
         if tier == "free":
             args, notes = clamp_free_args(name, args)
+        else:
+            fingerprint = hashlib.sha256(token.encode("utf-8")).hexdigest()
+            left = paid_usage_left(fingerprint)
+            if left <= 0:
+                return 429, jsonrpc_error(
+                    -32003,
+                    f"Paid plan monthly budget of {PAID_MONTHLY_CALLS} calls is used up for {_month_key()} (UTC). "
+                    "It resets on the 1st of the month.",
+                    mid,
+                ), {"Retry-After": "3600"}
+            take_paid_call(fingerprint)
+            tier_note["usage"] = {"used_this_month": PAID_MONTHLY_CALLS - left + 1,
+                                  "limit": PAID_MONTHLY_CALLS, "month": _month_key()}
 
         try:
             payload = fn(args)

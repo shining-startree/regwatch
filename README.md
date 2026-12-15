@@ -90,7 +90,11 @@ fallback when GitHub cannot be reached.
   validated against Polar's public license-key endpoint on first use and cached
   for ten minutes, so the key works the moment checkout hands it over — no
   receipt email, no waiting for a reply. Full windows, no daily budget, and the
-  response carries `tier: "paid"`.
+  response carries `tier: "paid"` with `usage.used_this_month` / `usage.limit`.
+  The 1,000-call budget is counted per key for the current UTC month; because
+  Polar's validation endpoint does not count usage, the counter lives in the
+  service process, so a redeploy restarts it (a per-month meter in Polar is the
+  durable fix). A key over budget gets HTTP 429 and `-32003`.
 - An invalid key is refused with HTTP 401 and a JSON-RPC error, with
   `WWW-Authenticate` naming where keys come from. No key and no
   `Authorization` header is the free tier, not an error.
