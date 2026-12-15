@@ -114,6 +114,8 @@ _free_lock = threading.Lock()
 _license_cache: dict[str, tuple[float, dict | None]] = {}
 _license_lock = threading.Lock()
 
+_last_sync: dict = {}
+
 
 # --------------------------------------------------------------------------- data
 
@@ -163,7 +165,9 @@ def _download_db(target: str) -> None:
 
 
 def sync_store(force: bool = False) -> dict:
+    global _last_sync
     if not SYNC_ENABLED:
+        _last_sync = {"state": "disabled", "at": datetime.now(timezone.utc).isoformat()}
         return {"db": core.DB, "sync": "disabled"}
     sha_file = f"{DB_LOCAL}.sha"
     stored = ""
@@ -179,13 +183,16 @@ def sync_store(force: bool = False) -> dict:
             with open(sha_file, "w", encoding="utf-8") as fh:
                 fh.write(sha)
             core.DB = DB_LOCAL
+            _last_sync = {"state": "updated", "sha": sha[:12], "at": datetime.now(timezone.utc).isoformat()}
             return {"db": DB_LOCAL, "sync": "updated", "sha": sha[:12]}
         if os.path.exists(DB_LOCAL):
             core.DB = DB_LOCAL
+        _last_sync = {"state": "current", "sha": (sha or "")[:12], "at": datetime.now(timezone.utc).isoformat()}
         return {"db": core.DB, "sync": "current", "sha": (sha or "")[:12]}
     except Exception as exc:  # noqa: BLE001  GitHub가 막혀도 커밋된 스토어로 계속 서빙한다
         if os.path.exists(DB_LOCAL):
             core.DB = DB_LOCAL
+        _last_sync = {"state": "unavailable", "error": str(exc)[:120], "at": datetime.now(timezone.utc).isoformat()}
         return {"db": core.DB, "sync": "unavailable", "error": str(exc)[:120]}
 
 
@@ -219,7 +226,7 @@ def coverage_summary() -> dict:
             last = c.execute("SELECT MAX(last_seen) FROM documents").fetchone()[0] or ""
             per_source = dict(c.execute("SELECT source, COUNT(*) FROM documents GROUP BY source"))
         return {"ok": True, "documents": total, "last_collection": last, "sources": per_source,
-                "store": os.path.basename(core.DB)}
+                "store": os.path.basename(core.DB), "sync": _last_sync}
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": str(exc)}
 
