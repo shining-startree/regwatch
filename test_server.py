@@ -13,6 +13,7 @@ REQS = [
     {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "search_documents", "arguments": {"query": "importer", "limit": 3}}},
     {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "search_documents", "arguments": {"query": "SBERBANK", "source": "UK Sanctions List", "limit": 3}}},
     {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "search_documents", "arguments": {"query": "QAIDA", "source": "UN Consolidated", "limit": 3}}},
+    {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "get_coverage", "arguments": {}}},
 ]
 
 
@@ -31,7 +32,7 @@ def main() -> int:
 
     tools = by_id.get(2, {}).get("result", {}).get("tools", [])
     print("tools/list:", [t["name"] for t in tools])
-    ok &= [t["name"] for t in tools] == ["get_changes", "get_deadlines", "search_documents", "get_document"]
+    ok &= [t["name"] for t in tools] == ["get_changes", "get_deadlines", "search_documents", "get_document", "get_coverage"]
 
     ch = json.loads(by_id[3]["result"]["content"][0]["text"])
     print(f"get_changes: new={ch['new_count']} changed={ch['changed_count']}")
@@ -50,6 +51,10 @@ def main() -> int:
         r = json.loads(by_id[mid]["result"]["content"][0]["text"])
         print(f"search[{src}]: count={r['count']} top={r['results'][0]['title'][:50] if r['count'] else None}")
         ok &= r["count"] > 0
+
+    cv = json.loads(by_id[8]["result"]["content"][0]["text"])
+    print(f"coverage: doc={cv['document_count']} sources={[s['source'] for s in cv['sources']]}")
+    ok &= cv["document_count"] > 0 and len(cv["sources"]) == 5
 
     print("baseline_by_source:", ch.get("baseline_by_source"))
     ok &= ch.get("baseline_by_source", {}).get("UN Consolidated", 0) > 0

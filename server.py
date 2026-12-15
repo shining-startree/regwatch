@@ -25,69 +25,25 @@ from datetime import date, datetime, timedelta, timezone
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 DB = os.path.join(BASE, "data", "regwatch.db")
-SERVER_INFO = {"name": "regwatch", "version": "0.3.3"}
+SERVER_INFO = {
+    "name": "regwatch",
+    "title": "RegWatch — regulatory and sanctions change history",
+    "version": "0.4.0",
+    "websiteUrl": "https://starlightweblab.com/regwatch/",
+    "icons": [
+        {
+            "src": "https://starlightweblab.com/regwatch-icon.png",
+            "mimeType": "image/png",
+            "sizes": ["256x256"],
+        }
+    ],
+}
 PER_SOURCE_LIMIT = 40   # 한 소스가 응답을 독차지하지 않게 소스별 상한을 둔다
 # 우리가 말할 줄 아는 MCP 프로토콜 버전. 모르는 버전을 받으면 가장 최신으로 답한다(MCP 스펙).
-SUPPORTED_PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
+SUPPORTED_PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 LATEST_PROTOCOL = SUPPORTED_PROTOCOLS[0]
-# 네 도구 모두 읽기 전용이다 — 에이전트가 승인 없이 불러도 되는 도구임을 annotations로 알린다.
-READ_ONLY = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
-
-TOOLS = [
-    {
-        "name": "get_changes",
-        "title": "Regulatory and sanctions changes in a window",
-        "annotations": READ_ONLY,
-        "description": "Documents first seen in the last N days, plus every field-level revision recorded in that window (effective date, summary, title, and for sanctions lists: designation, delisting, relisting, program or alias change across the US OFAC SDN, the UN Security Council consolidated list and the UK Sanctions List). Source files and pages are overwritten and carry no history, so this change timeline exists only here. Results are capped per source so one feed cannot crowd out the others; by_source counts the full window.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "since_days": {"type": "integer", "default": 30, "minimum": 1, "maximum": 365},
-                "jurisdiction": {"type": "string", "description": "US, UK or UN. Omit for all."},
-                "source": {"type": "string", "description": "Federal Register, OFAC SDN, UN Consolidated, UK Sanctions List, or legislation.gov.uk. Omit for all."},
-            },
-        },
-    },
-    {
-        "name": "get_deadlines",
-        "title": "Upcoming regulatory effective dates",
-        "annotations": READ_ONLY,
-        "description": "Upcoming regulatory effective dates, ordered by date, with the days remaining for each.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "days_ahead": {"type": "integer", "default": 180, "minimum": 1, "maximum": 730},
-                "jurisdiction": {"type": "string", "description": "US or UK. Omit for both."},
-            },
-        },
-    },
-    {
-        "name": "search_documents",
-        "title": "Search every sanctions and regulation list",
-        "annotations": READ_ONLY,
-        "description": "Keyword search across document titles and summaries, including alternate names (OFAC aka/fka/nka, UN individual and entity aliases, UK name variants) so a company, person or vessel can be found under any listed name. Matches are drawn from each list in turn so one list cannot crowd out the others, and by_source reports how many matches each list holds, which answers whether a party appears on more than one list.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "query": {"type": "string", "description": "Text to look for in titles and summaries. Alternate spellings of a listed name are matched too."},
-                "limit": {"type": "integer", "default": 10, "minimum": 1, "maximum": 50},
-                "source": {"type": "string", "description": "Federal Register, OFAC SDN, UN Consolidated, UK Sanctions List, or legislation.gov.uk. Omit for all."},
-            },
-            "required": ["query"],
-        },
-    },
-    {
-        "name": "get_document",
-        "title": "One document with its change history",
-        "annotations": READ_ONLY,
-        "description": "One document in full, with its revision history.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {"id": {"type": "string", "description": "Document id from get_changes or search_documents results."}},
-            "required": ["id"],
-        },
-    },
-]
+# 도구 정의는 tools.py에 있다 — stdio 서버와 호스팅 HTTP 서버가 같은 표면을 광고한다.
+from tools import READ_ONLY, TOOLS, SOURCES  # noqa: E402
 
 
 def con() -> sqlite3.Connection:
@@ -248,11 +204,37 @@ def tool_get_document(a: dict) -> dict:
     return out
 
 
+def tool_get_coverage(_a: dict) -> dict:
+    """무엇을 얼마나 최신으로 갖고 있는지 — 침묵이 실제 커버리지인지 확인하는 용도."""
+    with con() as c:
+        rows = [dict(r) for r in c.execute(
+            "SELECT source, COALESCE(status,'active') AS status, COUNT(*) AS n, "
+            "MIN(NULLIF(published,'')) AS earliest, MAX(NULLIF(published,'')) AS latest, "
+            "MAX(last_seen) AS last_seen FROM documents GROUP BY source, status")]
+        total = c.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
+        collected = c.execute("SELECT MAX(last_seen) FROM documents").fetchone()[0] or ""
+    sources: dict = {}
+    for r in rows:
+        s = sources.setdefault(r["source"], {"source": r["source"], "documents": 0, "active": 0,
+                                             "delisted": 0, "earliest": "", "latest": "", "last_seen": ""})
+        s["documents"] += r["n"]
+        s["active" if r["status"] != "delisted" else "delisted"] += r["n"]
+        if r["earliest"] and (not s["earliest"] or r["earliest"] < s["earliest"]):
+            s["earliest"] = r["earliest"]
+        if r["latest"] and r["latest"] > s["latest"]:
+            s["latest"] = r["latest"]
+        if r["last_seen"] and r["last_seen"] > s["last_seen"]:
+            s["last_seen"] = r["last_seen"]
+    return {"collected_at": collected, "document_count": total,
+            "sources": sorted(sources.values(), key=lambda s: -s["documents"])}
+
+
 HANDLERS = {
     "get_changes": tool_get_changes,
     "get_deadlines": tool_get_deadlines,
     "search_documents": tool_search,
     "get_document": tool_get_document,
+    "get_coverage": tool_get_coverage,
 }
 
 
@@ -293,10 +275,14 @@ def handle(msg: dict) -> dict | None:
             return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"Invalid params: unknown tool {name}"}}
         try:
             payload = fn(args)
-            return {"jsonrpc": "2.0", "id": mid, "result": {
+            result = {
                 "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, indent=1)}],
                 "isError": False,
-            }}
+            }
+            if isinstance(payload, dict):
+                # outputSchema를 선언한 도구는 같은 값을 구조화해서도 돌려준다(MCP 2025-06-18).
+                result["structuredContent"] = payload
+            return {"jsonrpc": "2.0", "id": mid, "result": result}
         except Exception as e:  # noqa: BLE001
             return {"jsonrpc": "2.0", "id": mid, "result": {
                 "content": [{"type": "text", "text": f"error: {e}"}], "isError": True}}

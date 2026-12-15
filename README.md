@@ -17,6 +17,7 @@ it say now".
 | `get_deadlines` | `days_ahead` (default 180), `jurisdiction` | upcoming effective dates, sorted by date, with days remaining |
 | `search_documents` | `query`, `limit` (default 10), `source` | title, summary and alternate-name matches (OFAC aka/fka/nka, UN aliases, UK name variants) |
 | `get_document` | `id` | one document in full, with its revision history |
+| `get_coverage` | — | what the store holds per source: counts, delisted entries, date range, last refresh |
 
 ## Sources
 
@@ -62,5 +63,50 @@ Stdlib only — no third-party packages.
 
 ## Hosted
 
-Deployed on [MCPize](https://mcpize.com). Point any MCP client at the hosted endpoint
-to use it without running anything yourself.
+Two endpoints serve the same store and the same five tools:
+
+| Endpoint | Transport | Access |
+| --- | --- | --- |
+| `https://mcp.starlightweblab.com` | Streamable HTTP (MCP 2025-11-25) | free tier without a key; paid keys as `Authorization: Bearer <Polar license key>` |
+| `https://regwatch.mcpize.run` | MCPize gateway | MCPize API key ([marketplace listing](https://mcpize.com)) |
+
+`GET /healthz` reports the document count, the last collection time and the
+sources held, so uptime monitoring needs no MCP client.
+
+### Access
+
+- **Free tier (no key).** Every tool works. Per call the window is capped
+  (`since_days` ≤ 90, `limit` ≤ 20, `days_ahead` ≤ 365) and there is a daily
+  budget of tool calls per IP. The response carries `tier: "free"` and, when a
+  cap was applied, `tier_notes`.
+- **Paid tier.** A license key bought on Polar (`$19/month`, 1,000 calls) is
+  validated against Polar's public license-key endpoint on first use and cached
+  for ten minutes, so the key works the moment checkout hands it over — no
+  receipt email, no waiting for a reply. Full windows, no daily budget, and the
+  response carries `tier: "paid"`.
+- An invalid key is refused with HTTP 401 and a JSON-RPC error, with
+  `WWW-Authenticate` naming where keys come from. No key and no
+  `Authorization` header is the free tier, not an error.
+
+### Transport rules the server enforces
+
+These are the audited parts of the hosted surface (`mcpize.com/check`):
+
+- `MCP-Protocol-Version` that the server cannot speak → HTTP 400 (never silently
+  coerced), supported values `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`.
+- Malformed JSON → HTTP 400 with `-32700`; JSON that is not a JSON-RPC request →
+  HTTP 400 with `-32600`; unknown method → `-32601` in a JSON-RPC body.
+- `Origin` header from a web origin the server does not serve → HTTP 403
+  (DNS-rebinding protection). No `Origin` header — CLI clients, agents, curl —
+  is the normal case and passes.
+- `initialize` assigns `Mcp-Session-Id`; `DELETE` ends it with 204; a session
+  the server no longer holds answers 404 so the client starts a new one.
+- Notifications → 202 with no body. `GET` on the endpoint → 405 (no server
+  stream), which is how a client learns SSE is not offered.
+
+### Deploying it yourself
+
+`render.yaml` is a Render blueprint for the same service: free plan, no disk,
+store read from the repository, `healthCheckPath: /healthz`.
+`.github/workflows/keepalive.yml` pings `/healthz` every five minutes so the
+free instance never sleeps (`$0`, no uptime service and no extra account).

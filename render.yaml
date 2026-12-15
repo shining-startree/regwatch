@@ -1,0 +1,25 @@
+# Render blueprint for the hosted MCP endpoint (free plan, no disk).
+#
+# The store (data/regwatch.db) is committed to the repository and refreshed by
+# the daily collection workflow, so the web service needs no writable disk:
+# a redeploy after each collection is what ships fresh data.
+services:
+  - type: web
+    name: regwatch-mcp
+    runtime: python
+    plan: free
+    region: oregon
+    branch: main
+    buildCommand: pip install -r requirements.txt
+    startCommand: python3 server_http.py
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.6"
+      - key: SERVICE_URL
+        value: https://mcp.starlightweblab.com
+      - key: POLAR_ORG_ID
+        value: e1bcf54f-1e68-4508-b97a-b4a53b7264c3
+      - key: FREE_DAILY_CALLS
+        value: "300"
