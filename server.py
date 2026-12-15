@@ -69,7 +69,7 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "query": {"type": "string"},
+                "query": {"type": "string", "description": "Text to look for in titles and summaries. Alternate spellings of a listed name are matched too."},
                 "limit": {"type": "integer", "default": 10, "minimum": 1, "maximum": 50},
                 "source": {"type": "string", "description": "Federal Register, OFAC SDN, UN Consolidated, UK Sanctions List, or legislation.gov.uk. Omit for all."},
             },
@@ -83,7 +83,7 @@ TOOLS = [
         "description": "One document in full, with its revision history.",
         "inputSchema": {
             "type": "object",
-            "properties": {"id": {"type": "string"}},
+            "properties": {"id": {"type": "string", "description": "Document id from get_changes or search_documents results."}},
             "required": ["id"],
         },
     },
